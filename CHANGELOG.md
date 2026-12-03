@@ -3,6 +3,15 @@
 Notable changes per plugin version (`plugins/<plugin>/.claude-plugin/plugin.json`); unprefixed headings are the
 `whatsapp` plugin. Back to [AGENTS.md](./AGENTS.md).
 
+## gmail 0.4.0 — 2026-12-03
+
+- **Reading without Touch ID, optionally:** `gmail-send login --read` adds a second sign-in that can only read Gmail,
+  stored without Touch ID in `~/.gmail-send/read.json`. With it, a reply reads the original without a scan, so
+  `--dry-run` asks nothing and the one scan for the send names every recipient (reply-all included);
+  `signature --refresh` asks nothing. Sends and drafts still need Touch ID. It is refused if Google grants more than
+  reading or it is for another account; `gmail-send logout --read` removes it, and `status` says whether reading
+  asks ([ADR f7e496](./docs/architecture/decisions/2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md)).
+
 ## 0.11.0 — 2026-11-18
 
 - **Setting up a Mac asks before installing the bridge.** On a Mac where it isn't installed yet, `/wa-setup` and the

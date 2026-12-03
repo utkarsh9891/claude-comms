@@ -3,7 +3,8 @@
 The logic behind the `gmail-send` command, kept importable for the tests. Standard library only.
 Sign-in: the owner's own Desktop-app OAuth client, scopes gmail.compose + openid + email. The refresh token is
 kept only encrypted to a Secure Enclave key that needs the owner's Touch ID for every use (the Gmail for Claude
-helper), so every send and every draft, to anyone, needs a scan.
+helper), so every send and every draft, to anyone, needs a scan. An optional second sign-in (`login --read`)
+limited to gmail.readonly is stored unsealed in read.json, so reading needs no scan (ADR 2026-12-03-f7e496).
 """
 import base64
 import email.policy
@@ -38,6 +39,9 @@ SCOPES = ("https://www.googleapis.com/auth/gmail.compose", "https://www.googleap
           "openid", "email")
 COMPOSE_SCOPE, READ_SCOPE = SCOPES[0], SCOPES[1]
 METADATA_SCOPE = "https://www.googleapis.com/auth/gmail.metadata"  # sign-ins from 0.2.0: headers only, no quoting
+# The optional read sign-in: asked for only these, and refused if Google grants anything else (it is stored unsealed).
+READER_SCOPES = (READ_SCOPE, "openid", "email")
+READER_ALLOWED = {READ_SCOPE, "openid", "email", "https://www.googleapis.com/auth/userinfo.email"}
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
@@ -244,17 +248,16 @@ def wait_for_redirect(server, deadline):
     return got
 
 
-def login(open_browser=webbrowser.open, post=http_json, store=seal_token, wait=600, get=None):
-    get = get or http_get_json
+def authorize(scopes, open_browser, post, wait):
+    """The browser consent for `scopes`, through the loopback redirect with PKCE and state; Google's token reply."""
     client = load_client()
-    helper()  # fail before the browser if the lock can't be used
     verifier = b64url(secrets.token_bytes(32))
     state = secrets.token_urlsafe(24)
     server = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
     redirect = f"http://127.0.0.1:{server.server_port}"
     url = AUTH_URL + "?" + urllib.parse.urlencode({
         "client_id": client["client_id"], "redirect_uri": redirect, "response_type": "code",
-        "scope": " ".join(SCOPES), "state": state, "access_type": "offline", "prompt": "consent",
+        "scope": " ".join(scopes), "state": state, "access_type": "offline", "prompt": "consent",
         "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()), "code_challenge_method": "S256",
     })
     print("Opening Google sign-in in your browser. If nothing opens, visit:\n" + url, file=sys.stderr, flush=True)
@@ -273,6 +276,14 @@ def login(open_browser=webbrowser.open, post=http_json, store=seal_token, wait=6
         "code": got["code"], "client_id": client["client_id"], "client_secret": client.get("client_secret", ""),
         "redirect_uri": redirect, "grant_type": "authorization_code", "code_verifier": verifier,
     }), FORM)
+    return tok
+
+
+def login(open_browser=webbrowser.open, post=http_json, store=seal_token, wait=600, get=None):
+    get = get or http_get_json
+    load_client()
+    helper()  # fail before the browser if the lock can't be used
+    tok = authorize(SCOPES, open_browser, post, wait)
     if COMPOSE_SCOPE not in tok.get("scope", "").split():
         raise Refused("the email permission wasn't granted; run `gmail-send login` and tick it")
     if not tok.get("refresh_token"):
@@ -317,13 +328,76 @@ def access_key(reason, post=http_json, unlock=unlock_token, scope=None):
     return tok["access_token"], int(tok.get("expires_in", 3599))
 
 
+# ---------- the optional read sign-in: reads without a scan, can never send, draft or change mail. ADR f7e496.
+
+
+def read_path():
+    return HOME / "read.json"
+
+
+def login_read(open_browser=webbrowser.open, post=http_json, wait=600):
+    """A second consent asking only to read. Stored unsealed (0600), so reading needs no scan; refused, and nothing
+    stored, if Google grants anything beyond reading and identity or it is for another account."""
+    me = load_config().get("account")
+    if not me:
+        raise Refused("sign in first with `gmail-send login`; the read sign-in is added to that account")
+    tok = authorize(READER_SCOPES, open_browser, post, wait)
+    granted = set(tok.get("scope", "").split())
+    if READ_SCOPE not in granted:
+        raise Refused("the read-email permission wasn't granted; run `gmail-send login --read` and tick it")
+    if not granted <= READER_ALLOWED:
+        raise Refused("Google granted more than reading (" + " ".join(sorted(granted - READER_ALLOWED)) +
+                      "); nothing was stored, since this sign-in isn't locked to Touch ID")
+    if not tok.get("refresh_token"):
+        raise Refused("Google issued no lasting sign-in (refresh token); run `gmail-send login --read` again")
+    account = id_token_email(tok.get("id_token", ""))
+    if account != me.lower():
+        raise Refused(f"that sign-in is for {account}, not {me}; nothing was stored")
+    write_private(read_path(), {"account": account, "refresh_token": tok["refresh_token"]})
+    return account
+
+
+def read_key(post=http_json):
+    """A one-hour key that can only read, from the read sign-in, without a scan; None if there's no read sign-in."""
+    r = read_json(read_path())
+    if not r.get("refresh_token"):
+        return None
+    me = load_config().get("account") or ""
+    if r.get("account", "").lower() != me.lower():
+        raise Refused(f"the read sign-in is for {r.get('account')}, not {me}: run `gmail-send logout --read`, "
+                      "then `gmail-send login --read`")
+    client = load_client()
+    try:
+        tok = post(TOKEN_URL, form({"client_id": client["client_id"], "client_secret": client.get("client_secret", ""),
+                                    "refresh_token": r["refresh_token"], "grant_type": "refresh_token",
+                                    "scope": READ_SCOPE}), FORM)
+    except Refused as e:
+        if "invalid_grant" in str(e) or "expired or revoked" in str(e).lower():
+            raise Refused("the read sign-in expired or was revoked: run `gmail-send login --read` "
+                          "(or `gmail-send logout --read`)") from None
+        raise
+    granted = set(tok.get("scope", "").split())
+    if not granted or not granted <= {READ_SCOPE}:
+        raise Refused("Google didn't issue a read-only key (it came back with: "
+                      f"{' '.join(sorted(granted)) or 'no scope listed'}); nothing was read")
+    return tok["access_token"]
+
+
 REVOKE_PAGE = "https://myaccount.google.com/connections"
 
 
+def logout_read():
+    """Delete only the read sign-in (no scan). True if there was one."""
+    had = read_path().exists()
+    read_path().unlink(missing_ok=True)
+    return had
+
+
 def logout():
-    """Delete the sealed sign-in and its Secure Enclave key: no scan, since nothing is sent or read. Without the
-    key the sealed copy can never be opened again. Revoking at Google too would need the sign-in (a scan), so the
-    owner does that on Google's page if they want to."""
+    """Delete the sealed sign-in and its Secure Enclave key, and the read sign-in: no scan, since nothing is sent or
+    read. Without the key the sealed copy can never be opened again. Revoking at Google too would need the sign-in
+    (a scan), so the owner does that on Google's page if they want to."""
+    logout_read()
     cfg = load_config()
     account = cfg.pop("account", None)
     cfg.pop("scopes", None)
@@ -563,12 +637,13 @@ def load_signature():
         return None
 
 
-def refresh_signature(get=None, token=None):
-    """Fetch Gmail's signature again into the file (one scan)."""
+def refresh_signature(get=None, token=None, reader=None):
+    """Fetch Gmail's signature again into the file (one scan, or none with the read sign-in)."""
     me = load_config().get("account")
     if not me:
         raise Refused("not signed in: run `gmail-send login`")
-    bearer = (token or access_token)("read your Gmail signature to save it for gmail-send; nothing is sent")
+    bearer = (reader or read_key)() or \
+        (token or access_token)("read your Gmail signature to save it for gmail-send; nothing is sent")
     sig = fetch_signature(me, bearer, get=get or http_get_json)
     save_signature(sig)
     return sig
@@ -848,8 +923,9 @@ def armed_for(to):
 
 def send(to_values, cc_values, subject, text, files, html_file=None, dry_run=False, draft=False,
          reply_to=None, reply_all=False, quote=True, signature=True, post_raw=None, get=None,
-         token=access_token, out=print, html_text=None):
-    """One Touch ID scan per send, draft or reply. The scan unlocks the sign-in and is the approval."""
+         token=access_token, out=print, html_text=None, reader=None):
+    """One Touch ID scan per send, draft or reply. The scan unlocks the sign-in and is the approval. With the read
+    sign-in, a reply reads the original first without a scan, so the send's scan can name everyone."""
     get = get or http_get_json
     cfg = load_config()
     me = cfg.get("account")
@@ -862,15 +938,21 @@ def send(to_values, cc_values, subject, text, files, html_file=None, dry_run=Fal
     to_given = parse_recipients(to_values, me) if to_values else []
     cc_given = parse_recipients(cc_values, me) if cc_values else []
     reply, bearer = None, None
-    if reply_to:
+    if reply_to and not GMAIL_ID.match(reply_to):
+        raise Refused(f"not a Gmail message id: {reply_to!r}")
+    rkey = (reader or read_key)() if reply_to else None
+    if rkey:  # the read sign-in: read the original now, no scan; the send's scan below names everyone
+        reply = lookup_original(reply_to, rkey, get=get, quote=quote)
+        to_d, cc_d = reply_recipients(reply, me, reply_all)
+        to, cc = to_given or to_d, cc_given if cc_values else cc_d
+        subject = subject or reply_subject(reply["subject"])
+    elif reply_to:
         scopes = cfg.get("scopes", [])
         if quote and READ_SCOPE not in scopes:
             raise Refused("quoting the original needs permission to read it: run `gmail-send login` again "
                           "(or --no-quote)")
         if not quote and READ_SCOPE not in scopes and METADATA_SCOPE not in scopes:
             raise Refused("replying needs permission to read the original: run `gmail-send login` again")
-        if not GMAIL_ID.match(reply_to):
-            raise Refused(f"not a Gmail message id: {reply_to!r}")
         out("Asking for Touch ID…")
         bearer = token(reply_reason(reply_to, reply_all, to_given, cc_given, attachments, text, html, quote,
                                     draft, dry_run))
@@ -909,7 +991,7 @@ def send(to_values, cc_values, subject, text, files, html_file=None, dry_run=Fal
             out("Doesn't match what is armed for these recipients.")
     if bearer is None:
         out("Asking for Touch ID…")
-        bearer = token(approval_reason(to + cc, subject, attachments, text, html, me=me, draft=draft))
+        bearer = token(approval_reason(to + cc, subject, attachments, text, html, me=me, draft=draft, reply=reply))
     poster = post_raw or http_json
     auth = {"Authorization": f"Bearer {bearer}"}
     if reply:
@@ -942,6 +1024,10 @@ def status():
     account = cfg.get("account")
     lines.append(f"signed in: {account + ' (locked to Touch ID)' if account and signed_in() else 'no (gmail-send login)'}")
     lines.append(f"approval:  {'Touch ID on every send and draft' if os.access(approver_path(), os.X_OK) else 'helper missing: nothing can be sent (/gmail-setup)'}")
+    r = read_json(read_path())
+    lines.append("reading:   " + (f"no prompt (read-only sign-in for {r.get('account')}; gmail-send logout --read "
+                                  "to remove)" if r.get("refresh_token") else
+                                  "behind Touch ID (gmail-send login --read to read without a prompt)"))
     lines.append("send from: " + ", ".join(cfg.get("send_from", DEFAULT_SEND_FROM)))
     sig = load_signature()
     lines.append(f"signature: {signature_path()} ({human(len(sig.encode()))})" if sig else
