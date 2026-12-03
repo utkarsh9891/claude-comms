@@ -134,6 +134,18 @@ permissions: *read your email* (used only to reply to one) and *manage drafts an
 says `Signed in as … The sign-in is locked to your Touch ID.` The sign-in is stored only encrypted to a Secure
 Enclave key; nothing can use it without the user's fingerprint.
 
+**Optional: reading without Touch ID.** Ask the user whether reading should skip the scan. Only on a yes:
+
+```bash
+gmail-send login --read   # in the background; a second Google consent asking only to read email
+```
+
+It stores a second sign-in that can only read Gmail, without Touch ID, in `~/.gmail-send/read.json` (0600). Replies,
+`--dry-run` and `signature --refresh` then read without a prompt; sends and drafts still ask. Tell the user the
+trade-off first: anything running as them on this Mac can then read their mail (not send, draft or delete it).
+`gmail-send logout --read` removes it
+([ADR f7e496](../architecture/decisions/2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md)).
+
 ## 7. Signature
 
 `gmail-send login` saves the account's Gmail signature to `~/.gmail-send/signature.html` when Gmail has one in its
@@ -141,7 +153,7 @@ settings. Check with `gmail-send signature`. If it's empty but the user signs ma
 they wrote in Gmail: with the connector, `search_threads` for `in:sent from:me` (skip mail sent by `gmail-send`),
 open one with `get_message` (full content), copy the inner HTML of its `<div class="gmail_signature">`, and write
 it to `~/.gmail-send/signature.html` with mode 0600. Show the user the result. `gmail-send signature --refresh`
-fetches Gmail's settings signature instead (one Touch ID scan). The file may be edited by hand.
+fetches Gmail's settings signature instead (one Touch ID scan, none with the read sign-in). The file may be edited by hand.
 
 ## 8. Test
 

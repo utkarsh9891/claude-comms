@@ -9,7 +9,9 @@ With the connector: [the connector reads, `gmail-send` sends](../../docs/guides/
 byte-for-byte as it is. It sends, saves drafts and replies in a thread, quoting the original; it reads only the
 email you're answering (read other mail for context with a Gmail connector). **Every send and every draft, to
 anyone including yourself, needs your Touch ID**: the Google sign-in is stored only locked to it, so nothing on
-the Mac can send as you without a scan.
+the Mac can send as you without a scan. **Reading can skip the scan:** an optional second sign-in that can only read
+(`gmail-send login --read`) lets replies, dry runs and signature refreshes read without asking
+([ADR f7e496](../../docs/architecture/decisions/2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md)).
 
 ```bash
 gmail-send me -s "Test" --file ~/Downloads/report.pdf "Does this open?"     # to yourself
@@ -31,12 +33,14 @@ names every recipient ("you" for yourself), the subject, each attachment and the
 120 s timeout or a missing helper sends nothing.
 
 **Replies** (`--reply-to <Gmail message id>`, the id from the Gmail URL or the connector) stay in the original
-thread: `In-Reply-To`, `References` and the thread id are set from the original, which `gmail-send` reads within
-the reply's **one** Touch ID scan. The original is **quoted below your text**, as Gmail does ("On … wrote:", folded behind
+thread: `In-Reply-To`, `References` and the thread id are set from the original. With the read sign-in,
+`gmail-send` reads it without a scan and then asks once to send; without it, it reads it within the reply's **one**
+Touch ID scan. The original is **quoted below your text**, as Gmail does ("On … wrote:", folded behind
 "•••" in Gmail), unless `--no-quote`; the quoted text is never printed, only counted. It answers Reply-To or the sender (your own
 email: its To); `--all` adds everyone on the original except you; the subject is "Re: <original>". `--to`, `--cc`
-and `-s` replace those. The prompt names the email and "its sender" or "everyone on it"; `--dry-run` lists the
-names first
+and `-s` replace those. With the read sign-in the prompt names every recipient and the thread, and `--dry-run`
+needs no scan; without it, the prompt names the email and "its sender" or "everyone on it", and `--dry-run` (one
+scan) lists the names first
 ([ADR 847f76](../../docs/architecture/decisions/2026-11-05-847f76-gmail-replies-read-headers-behind-their-own-scan.md)).
 
 **Armed sends** let mail go out later without a scan, for messages you want sent when a step finishes:
@@ -56,7 +60,7 @@ sending and drafts (it can't read your inbox), sits in `~/.gmail-send/armed.json
 
 **Your signature** lives in `~/.gmail-send/signature.html`: saved from Gmail when you sign in, editable, and
 added under your text (above any quote) on every send, reply and draft, as Gmail does; `--no-signature` leaves it
-out. `gmail-send signature` shows it; `gmail-send signature --refresh` fetches Gmail's again (one scan).
+out. `gmail-send signature` shows it; `gmail-send signature --refresh` fetches Gmail's again (one scan, or none with the read sign-in).
 
 **Attachments** (and an `--html` file) come only from `~/Downloads`, `~/Desktop`, `~/Documents` and
 `~/Pictures`, after resolving symlinks, never from a hidden file or folder, 25 MB in total. Copy a file into one of
@@ -76,6 +80,10 @@ Prereqs: `brew install uv`, and the Command Line Tools for `swiftc` (`xcode-sele
 3. **Sign in:** `gmail-send login` opens Google in your browser; allow sending email, managing drafts and
    reading email (used only to reply to one). If replies say to sign in again, your sign-in predates this. The
    lasting sign-in is stored only encrypted to a Secure Enclave key that needs your Touch ID for every use.
+   **Optional:** `gmail-send login --read` adds a second sign-in that can only read your Gmail, stored without
+   Touch ID (`~/.gmail-send/read.json`, 0600), so reading never asks. Anything running as you on this Mac can then
+   read your mail, but not send, draft, change or delete it. It is refused if Google grants more than reading or
+   it is for another account. `gmail-send logout --read` removes it.
 4. **Check:** `gmail-send me -s "Test" --file ~/Downloads/<some file> "hello"` (one Touch ID prompt).
 5. **Close other ways to send:** if a hosted Gmail connector is connected, deny its send, reply, forward and
    draft tools in `~/.claude/settings.json` (`permissions.deny`; the exact list is in the
@@ -109,9 +117,10 @@ admin to allow this client, or use the hosted Gmail connector for text-only mail
 | `gmail-send --armed` / `--disarm [<id>]` | list armed patterns / drop one or all (no scan) |
 | `gmail-send setup <client_secret….json>` | store your Desktop-app client (rejects other client types) |
 | `gmail-send login` | Google sign-in in the browser (send, drafts; read an email only to reply to it); locks the sign-in to Touch ID |
-| `gmail-send status` | client, signed-in account, Touch ID helper, send folders |
-| `gmail-send logout` | delete the sign-in from this Mac (no scan); remove the app's access at Google on [your account's connections page](https://myaccount.google.com/connections) |
-| `gmail-send signature [--refresh]` | show the saved signature, or fetch Gmail's again (one scan) |
+| `gmail-send login --read` | optional second sign-in that can only read, not locked to Touch ID: reading never asks |
+| `gmail-send status` | client, signed-in account, Touch ID helper, whether reading asks, send folders |
+| `gmail-send logout [--read]` | delete both sign-ins from this Mac, or with `--read` only the read one (no scan); remove the app's access at Google on [your account's connections page](https://myaccount.google.com/connections) |
+| `gmail-send signature [--refresh]` | show the saved signature, or fetch Gmail's again (one scan, none with the read sign-in) |
 | `bin/install.sh [install\|status\|approve-test\|uninstall]` | build and link; show state; one test prompt; remove the app |
 
 Run `gmail-send login` again if a send says your sign-in **expired or was revoked**, or after you add or remove a
@@ -129,5 +138,5 @@ fingerprint (the lock is tied to the enrolled fingers).
 | [`tests/`](./tests/test_gmailsend.py) | send folders, message round trip, the lock (with a stand-in helper), sign-in through the real loopback server, the command |
 
 On this machine, not in the repo: `~/.gmail-send/client.json`, `config.json`, `signature.html`, `armed.json` (only
-while armed), `token.sealed` and `key.se`
+while armed), `read.json` (only with `login --read`; reads without Touch ID), `token.sealed` and `key.se`
 (0600, folder 0700; the last two useless without your Touch ID on this Mac), and the built `~/.gmail-send/app/`.
