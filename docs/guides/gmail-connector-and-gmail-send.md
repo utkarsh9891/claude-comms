@@ -22,7 +22,9 @@ Email from Claude Code uses two tools, each with one job and its own access cont
 1. **Context:** the connector finds and reads mail (`search_threads`, `get_thread`, `get_message`). No prompts.
 2. **Reply:** take the message id from step 1 and run `gmail-send --reply-to <id> [--all] "<text>"`. One scan:
    it reads that email itself (threading headers and the text to quote, which it never prints) and sends in the
-   thread, with your signature, quoting the original. `--dry-run` shows the recipients first.
+   thread, with your signature, quoting the original. `--dry-run` shows the recipients first. With the optional
+   read sign-in (`gmail-send login --read`) the read and `--dry-run` need no scan, and the one scan for the send
+   names every recipient.
 3. **New email or draft:** `gmail-send <to> -s "<subject>" [--file …] [--html - | --html <file>] [--draft] "<text>"`.
 4. **Never** send, reply, forward or draft through the connector: those tools are denied (below), so an attempt
    fails at Claude Code before reaching Gmail.
@@ -31,8 +33,8 @@ Why not do everything with one tool:
 
 - **Connector only:** attachments would go through the model as base64 (slow; one wrong character corrupts the
   file silently), threading headers aren't exposed in its normal formats, and nothing asks before a send.
-- **`gmail-send` only:** every lookup for context would cost a Touch ID scan, or need a second, unlocked read
-  sign-in on disk, which adds nothing over the connector's own access.
+- **`gmail-send` only:** it reads only the email being answered, never mail for context. Its optional unlocked read
+  sign-in removes the scan for that one read, not the connector's role.
 
 ## Access controls
 
@@ -57,10 +59,13 @@ your phone.
 **2. The Touch ID lock on `gmail-send`.** Its Google sign-in exists only encrypted to a Secure Enclave key that
 needs your fingerprint for every use; macOS enforces it, so no process can send as you through it without a scan.
 One scan per send, draft or reply; none for `setup`, `login`, `status`, `logout` or `--dry-run` of a new email.
+With the optional read sign-in, reading never asks: a reply's lookup, its `--dry-run` and `signature --refresh`
+([ADR f7e496](../architecture/decisions/2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md)).
 **Armed sends** are the one exception: one scan approves a pattern, and matching plain emails then go out without
 a scan for at most an hour, using a one-hour key stored for that window ([gmail README](../../plugins/gmail/README.md)).
 
-**3. What `gmail-send` may read and attach.** Only the email named by `--reply-to`, within that reply's scan;
+**3. What `gmail-send` may read and attach.** Only the email named by `--reply-to` (within that reply's scan, or
+without one through the read sign-in) and your signature;
 attachments and `--html` files only from the send folders.
 
 ## Setting it up (and what it costs)

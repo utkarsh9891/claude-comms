@@ -11,8 +11,9 @@
   gmail-send --disarm [<id>]               drop one armed pattern, or all (no Touch ID)
   gmail-send setup <client_secret….json>   store your Desktop-app OAuth client (once per machine)
   gmail-send login                         sign in to Google (send, drafts; read an email only to reply to it)
+  gmail-send login --read                  optional read-only sign-in, not locked to Touch ID: reading never asks
   gmail-send status                        client, account, Touch ID helper, send folders
-  gmail-send logout                        delete the sign-in from this Mac (no Touch ID)
+  gmail-send logout [--read]               delete both sign-ins from this Mac, or only the read one (no Touch ID)
   gmail-send signature [--refresh]         show the saved signature, or fetch Gmail's again (one scan)
 
 --reply-to answers a Gmail message in its thread (id from the Gmail URL or the connector): to its sender, or with
@@ -36,8 +37,9 @@ HTML, drafts and replies never use an armed pattern.
 Otherwise every send, draft and reply, to anyone including yourself, waits for one Touch ID scan ("Gmail for Claude"):
 the Google sign-in is stored only locked to it. The prompt names every recipient, the subject, each attachment
 and the start of the text; for a reply, the email and "its sender" or "everyone on it" (names you give with
---to/--cc are listed). Attachments come only from ~/Downloads, ~/Desktop, ~/Documents and ~/Pictures (no hidden
-files), 25 MB in total. ADRs 2026-11-05-d38d84, 2026-11-05-847f76.
+--to/--cc are listed), or with the read sign-in (login --read) every recipient, since the email is read first
+without a scan; reading (replies, --dry-run, signature --refresh) then never asks. Attachments come only from ~/Downloads, ~/Desktop, ~/Documents and ~/Pictures (no hidden
+files), 25 MB in total. ADRs 2026-11-05-d38d84, 2026-11-05-847f76, 2026-12-03-f7e496.
 """
 import argparse
 import sys
@@ -90,11 +92,21 @@ def main(argv):
                 raise g.Refused("usage: gmail-send setup <client_secret….json>")
             cid = g.setup(argv[1])
             print(f"Stored OAuth client …{cid[-40:]} in {g.HOME}/client.json. Next: gmail-send login")
+        elif cmd == "login" and argv[1:] == ["--read"]:
+            print(f"Added a read-only sign-in for {g.login_read()}. Reading needs no Touch ID now; sends and drafts "
+                  "still do. Remove it with `gmail-send logout --read`.")
         elif cmd == "login":
+            if argv[1:]:
+                raise g.Refused("usage: gmail-send login [--read]")
             print(f"Signed in as {g.login()}. The sign-in is locked to your Touch ID.")
         elif cmd == "status":
             print(g.status())
+        elif cmd == "logout" and argv[1:] == ["--read"]:
+            print("Deleted the read-only sign-in; reading asks for Touch ID again. To also remove its access at "
+                  f"Google: {g.REVOKE_PAGE}" if g.logout_read() else "No read-only sign-in.")
         elif cmd == "logout":
+            if argv[1:]:
+                raise g.Refused("usage: gmail-send logout [--read]")
             who = g.logout()
             print(f"Signed out {who}: the sealed sign-in and its key are deleted from this Mac. To also remove "
                   f"the app's access at Google: {g.REVOKE_PAGE}" if who else "Not signed in.")

@@ -866,3 +866,162 @@ def test_signature_plain_text_has_no_stray_blank_lines():
     sig = '<div dir="ltr">Regards,<div>Asha Example<br></div><div>+00-00000-00000</div><div>Role - Team</div></div>'
     assert g.html_to_text(sig) == "Regards,\nAsha Example\n+00-00000-00000\nRole - Team"
     assert g.html_to_text("a<br><br>b") == "a\n\nb"  # a deliberate blank line stays
+
+
+# ---------- the optional read sign-in (ADR f7e496): reading without a scan, sends and drafts still ask
+
+USERINFO = "https://www.googleapis.com/auth/userinfo.email"
+
+
+def test_read_login_stores_unsealed_without_a_scan(tmp_path, send_dir, home):
+    log = fake_helper(tmp_path)
+    browser, seen = browser_that_returns(lambda q: {"code": "c1", "state": q["state"]})
+    post, _ = token_endpoint(scope=f"{g.READ_SCOPE} openid {USERINFO}", refresh="1//read")
+    assert g.login_read(open_browser=browser, post=post, wait=20) == ME
+    assert seen["scope"] == " ".join(g.READER_SCOPES) and g.COMPOSE_SCOPE not in seen["scope"]
+    assert json.loads(g.read_path().read_text()) == {"account": ME, "refresh_token": "1//read"}
+    assert stat.S_IMODE(g.read_path().stat().st_mode) == 0o600
+    assert not g.signed_in() and not log.exists()  # the Touch ID helper was never called
+    assert "reading:   no prompt" in g.status()
+
+
+@pytest.mark.parametrize("scope,refresh,msg", [
+    (f"{g.READ_SCOPE} {g.COMPOSE_SCOPE} openid", "1//r", "more than reading"),  # Google added sending: refuse
+    (f"{g.READ_SCOPE} https://mail.google.com/", "1//r", "more than reading"),
+    (f"{g.READ_SCOPE} https://www.googleapis.com/auth/gmail.modify", "1//r", "more than reading"),
+    ("openid email", "1//r", "read-email permission"),
+    (g.READ_SCOPE, None, "lasting"),
+])
+def test_read_login_refuses_anything_beyond_reading(tmp_path, send_dir, scope, refresh, msg):
+    browser, _ = browser_that_returns(lambda q: {"code": "c", "state": q["state"]})
+    post, _ = token_endpoint(scope=scope, refresh=refresh)
+    with pytest.raises(g.Refused, match=msg):
+        g.login_read(open_browser=browser, post=post, wait=20)
+    assert not g.read_path().exists()
+
+
+def test_read_login_refuses_another_account(tmp_path, send_dir, home):
+    browser, _ = browser_that_returns(lambda q: {"code": "c", "state": q["state"]})
+
+    def post(url, data, headers):
+        return {"access_token": "a", "scope": g.READ_SCOPE, "refresh_token": "1//r",
+                "id_token": id_token({"email": "other@example.com", "email_verified": True})}
+
+    with pytest.raises(g.Refused, match="not owner@example.com"):
+        g.login_read(open_browser=browser, post=post, wait=20)
+    assert not g.read_path().exists()
+    cfg = json.loads((home / "config.json").read_text())
+    cfg.pop("account")
+    g.write_private(home / "config.json", cfg)
+    with pytest.raises(g.Refused, match="sign in first"):
+        g.login_read(open_browser=lambda u: pytest.fail("opened"), post=post, wait=20)
+
+
+def reader_file(home, account=ME):
+    g.write_private(g.read_path(), {"account": account, "refresh_token": "1//read"})
+
+
+@pytest.mark.parametrize("granted,ok", [
+    (g.READ_SCOPE, True),
+    (g.READ_SCOPE + " " + g.COMPOSE_SCOPE, False),
+    ("", False),
+])
+def test_read_key_refuses_a_broader_key(send_dir, home, granted, ok):
+    reader_file(home)
+    seen = []
+
+    def post(url, data, headers):
+        seen.append(dict(urllib.parse.parse_qsl(data.decode())))
+        return {"access_token": "rk", "scope": granted}
+
+    if ok:
+        assert g.read_key(post=post) == "rk"
+    else:
+        with pytest.raises(g.Refused, match="read-only key"):
+            g.read_key(post=post)
+    assert seen[0]["scope"] == g.READ_SCOPE and seen[0]["refresh_token"] == "1//read"
+
+
+def test_read_key_none_without_a_read_sign_in_and_refuses_a_stale_account(send_dir, home):
+    assert g.read_key(post=lambda *a: pytest.fail("posted")) is None
+    reader_file(home, account="other@example.com")
+    with pytest.raises(g.Refused, match="logout --read"):
+        g.read_key(post=lambda *a: pytest.fail("posted"))
+
+
+def test_reply_with_read_sign_in_reads_without_a_scan_and_names_everyone(send_dir, home):
+    c, seen, auths = Calls(), [], []
+
+    def get(url, headers):
+        seen.append(url)
+        auths.append(headers["Authorization"])
+        return original()
+
+    g.send([], [], None, "Thanks", [], reply_to=ORIG_ID, reply_all=True, post_raw=c.post, get=get,
+           token=c.token, out=lambda *_: None, reader=lambda: "rk")
+    assert auths == ["Bearer rk"] and seen == [g.RAW_URL.format(id=ORIG_ID)]
+    (reason,) = c.reasons  # one scan, for the send, after the read
+    assert reason.startswith("send a reply to boss@example.com, peer@example.com, lead@example.com; "
+                             'in the thread of "Oct report" from boss@example.com, quoting it')
+    assert c.posted[0][2]["Authorization"] == "Bearer tok"  # the send used the sealed sign-in, not the reader
+    msg = sent_message(c)
+    assert msg["To"] == "boss@example.com, peer@example.com" and msg["Cc"] == "lead@example.com"
+
+
+def test_dry_run_reply_with_read_sign_in_asks_nothing(send_dir, home):
+    c, out = Calls(), []
+    g.send([], [], None, "t", [], reply_to=ORIG_ID, reply_all=True, dry_run=True, post_raw=c.post,
+           get=getter(original(), []), token=c.token, out=out.append, reader=lambda: "rk")
+    assert c.reasons == [] and c.posted == []
+    assert any("To:       boss@example.com, peer@example.com" in line for line in out)
+
+
+def test_draft_still_needs_touch_id_with_read_sign_in(send_dir, home):
+    c = Calls()
+    g.send([], [], None, "t", [], reply_to=ORIG_ID, draft=True, post_raw=c.post, get=getter(original(), []),
+           token=c.token, out=lambda *_: None, reader=lambda: "rk")
+    assert len(c.reasons) == 1 and c.reasons[0].startswith("save a draft reply to boss@example.com")
+    c = Calls()
+    g.send(["a@example.com"], [], "s", "t", [], draft=True, post_raw=c.post, token=c.token, out=lambda *_: None,
+           reader=lambda: pytest.fail("a new email never reads"))
+    assert c.reasons == ["save a draft email to a@example.com; subject \"s\"; text \"t\""]
+
+
+def test_declined_scan_after_a_read_sends_nothing(send_dir, home):
+    c = Calls()
+
+    def decline(reason):
+        raise g.Refused("not approved")
+
+    with pytest.raises(g.Refused, match="not approved"):
+        g.send([], [], None, "t", [], reply_to=ORIG_ID, post_raw=c.post, get=getter(original(), []),
+               token=decline, out=lambda *_: None, reader=lambda: "rk")
+    assert c.posted == []
+
+
+def test_refresh_signature_with_read_sign_in_needs_no_scan(send_dir, home):
+    assert g.refresh_signature(get=getter({}, [], signature="S"), token=lambda r: pytest.fail("scanned"),
+                               reader=lambda: "rk") == "S"
+
+
+def test_logout_read_keeps_the_sealed_sign_in(tmp_path, send_dir, home):
+    log = fake_helper(tmp_path)
+    g.seal_token("1//r")
+    reader_file(home)
+    assert g.logout_read() is True and not g.read_path().exists() and g.signed_in()
+    assert g.logout_read() is False
+    reader_file(home)
+    assert g.logout() == ME and not g.read_path().exists() and not g.signed_in()
+    assert "open|" not in log.read_text()
+    assert "reading:   behind Touch ID" in g.status()
+
+
+def test_cli_login_and_logout_take_only_read(tmp_path, send_dir, home):
+    env = dict(os.environ, GMAIL_SEND_HOME=str(home))
+    script = Path(g.__file__).with_name("gmail-send")
+    for args in (["login", "--readonly"], ["logout", "x"]):
+        r = subprocess.run([sys.executable, str(script), *args], env=env, capture_output=True, text=True)
+        assert r.returncode == 1 and "usage" in r.stderr
+    reader_file(home)
+    r = subprocess.run([sys.executable, str(script), "logout", "--read"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "Deleted the read-only sign-in" in r.stdout and not g.read_path().exists()
