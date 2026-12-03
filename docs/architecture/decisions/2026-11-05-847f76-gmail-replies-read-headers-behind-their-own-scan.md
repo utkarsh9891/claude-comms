@@ -1,6 +1,6 @@
 # 2026-11-05-847f76 — Gmail replies in a thread, quoting the original, in one Touch ID scan
 
-- **Status:** accepted
+- **Status:** amended by [2026-12-03-f7e496](./2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md)
 - **Date:** 2026-11-05
 - **Deciders:** Utkarsh Upadhyay
 - **Scope:** gmail
