@@ -45,4 +45,5 @@ agent) knows *why* this repo is the way it is and *when* a decision should be re
 | [2026-11-05-c41e0b](./2026-11-05-c41e0b-gmail-armed-sends-one-hour-key.md) | Gmail armed sends: approve a pattern with one scan, send matching mail for up to an hour | gmail | amended by 886b10 |
 | [2026-11-05-886b10](./2026-11-05-886b10-gmail-armed-replies.md) | Gmail armed replies: read the email at arming, store the reply's context with the send-only key (designed, not built yet) | gmail | accepted |
 | [2026-11-18-51b64d](./2026-11-18-51b64d-bridge-setup-is-opt-in-per-machine.md) | Setting up a Mac asks before installing the WhatsApp bridge, after checking WhatsApp Web is reachable | plugin | accepted |
-| [2026-12-03-f7e496](./2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md) | Gmail: an optional read-only sign-in, not locked to Touch ID; sends and drafts keep the scan | gmail | accepted |
+| [2026-12-03-f7e496](./2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md) | Gmail: an optional read-only sign-in, not locked to Touch ID; sends and drafts keep the scan | gmail | amended by 205601 |
+| [2026-12-22-205601](./2026-12-22-205601-gmail-create-only-drafts-sign-in-without-touch-id.md) | Gmail: an optional create-only drafts sign-in, not locked to Touch ID; sends keep the scan | gmail | accepted |

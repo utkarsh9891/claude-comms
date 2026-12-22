@@ -1,6 +1,6 @@
 # 2026-12-03-f7e496 — Gmail: an optional read-only sign-in, not locked to Touch ID; sends and drafts keep the scan
 
-- **Status:** accepted
+- **Status:** amended by [2026-12-22-205601](./2026-12-22-205601-gmail-create-only-drafts-sign-in-without-touch-id.md)
 - **Date:** 2026-12-03
 - **Deciders:** Utkarsh Upadhyay
 - **Scope:** gmail

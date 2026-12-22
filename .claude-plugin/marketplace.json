@@ -12,7 +12,7 @@
     {
       "name": "gmail",
       "source": "./plugins/gmail",
-      "description": "Send email with local attachments from any terminal through the Gmail API: your own OAuth client, every send and draft behind your Touch ID."
+      "description": "Send email with local attachments from any terminal through the Gmail API: your own OAuth client, every send behind your Touch ID; drafts can skip it."
     }
   ],
   "metadata": {

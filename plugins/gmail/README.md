@@ -7,11 +7,14 @@ With the connector: [the connector reads, `gmail-send` sends](../../docs/guides/
 
 `gmail-send` sends mail as you through the Gmail API, reading attachments straight from disk, so a file arrives
 byte-for-byte as it is. It sends, saves drafts and replies in a thread, quoting the original; it reads only the
-email you're answering (read other mail for context with a Gmail connector). **Every send and every draft, to
-anyone including yourself, needs your Touch ID**: the Google sign-in is stored only locked to it, so nothing on
-the Mac can send as you without a scan. **Reading can skip the scan:** an optional second sign-in that can only read
-(`gmail-send login --read`) lets replies, dry runs and signature refreshes read without asking
+email you're answering (read other mail for context with a Gmail connector). **Every send, to
+anyone including yourself, needs your Touch ID**: the Google sign-in that can send is stored only locked to it, so
+nothing on the Mac can send as you without a scan (armed sends, below, approve ahead). **Drafts and reading can skip
+the scan**, each with its own optional sign-in that Google limits to that one thing: `gmail-send login --drafts` can
+only create drafts ([ADR 205601](../../docs/architecture/decisions/2026-12-22-205601-gmail-create-only-drafts-sign-in-without-touch-id.md)) and
+`gmail-send login --read` can only read, for replies, dry runs and signature refreshes
 ([ADR f7e496](../../docs/architecture/decisions/2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md)).
+With both, an assistant can prepare any email or reply unattended, and you check it and press Send in Gmail.
 
 ```bash
 gmail-send me -s "Test" --file ~/Downloads/report.pdf "Does this open?"     # to yourself
@@ -31,6 +34,10 @@ gmail-send a@example.com -s "Check" --file ~/Desktop/x.pdf --dry-run "…"     #
 new email before asking; for a reply once the original is read). It writes no email content to disk. The Touch ID prompt ("Gmail for Claude is trying to send an email to …", or "save a draft email to …")
 names every recipient ("you" for yourself), the subject, each attachment and the start of the text. Declining, a
 120 s timeout or a missing helper sends nothing.
+
+**Drafts** (`--draft`) take everything a send does and wait in Gmail Drafts for you. With the drafts sign-in there is no
+prompt, so **check the recipients, text and attachments in Gmail before you press Send**. That sign-in can't edit or
+delete a draft: a corrected version is a new draft, and you discard the old one.
 
 **Replies** (`--reply-to <Gmail message id>`, the id from the Gmail URL or the connector) stay in the original
 thread: `In-Reply-To`, `References` and the thread id are set from the original. With the read sign-in,
@@ -54,7 +61,7 @@ gmail-send --armed                                                              
 One scan approves up to `--times` emails (default 1, at most 20) to exactly those recipients whose whole subject
 and text fit the patterns, within `--for` (default and at most 1 hour: Google's key lifetime). Slots: `{num}`,
 `{id}` (ticket, PR, branch, SHA), `{url}` (one https link), `{text}` (a line up to 100 characters); `{{ }}` are
-literal braces. Files, HTML, drafts and replies always ask (armed replies are designed, not built yet:
+literal braces. Files, HTML and replies always ask, and drafts never use a pattern (armed replies are designed, not built yet:
 [ADR 886b10](../../docs/architecture/decisions/2026-11-05-886b10-gmail-armed-replies.md)). While armed, the one-hour key, limited to
 sending and drafts (it can't read your inbox), sits in `~/.gmail-send/armed.json` (0600) ([ADR c41e0b](../../docs/architecture/decisions/2026-11-05-c41e0b-gmail-armed-sends-one-hour-key.md)).
 
@@ -84,6 +91,10 @@ Prereqs: `brew install uv`, and the Command Line Tools for `swiftc` (`xcode-sele
    Touch ID (`~/.gmail-send/read.json`, 0600), so reading never asks. Anything running as you on this Mac can then
    read your mail, but not send, draft, change or delete it. It is refused if Google grants more than reading or
    it is for another account. `gmail-send logout --read` removes it.
+   **Optional:** `gmail-send login --drafts` does the same for drafts: a sign-in that can only create them
+   (`~/.gmail-send/drafts.json`, 0600), so `--draft` never asks (draft replies need `login --read` too, to read the
+   original). Anything running as you can then add drafts, but not send, read, change or delete one.
+   `gmail-send logout --drafts` removes it.
 4. **Check:** `gmail-send me -s "Test" --file ~/Downloads/<some file> "hello"` (one Touch ID prompt).
 5. **Close other ways to send:** if a hosted Gmail connector is connected, deny its send, reply, forward and
    draft tools in `~/.claude/settings.json` (`permissions.deny`; the exact list is in the
@@ -112,14 +123,15 @@ admin to allow this client, or use the hosted Gmail connector for text-only mail
 | Command | What it does |
 |---|---|
 | `gmail-send <to> -s <subject> [--cc …] [--file …]… [--html <file>] [--draft] [--dry-run] [--no-signature] [text… \| -]` | send (or save a draft); `me` is your address; addresses are plain and comma-separated |
-| `gmail-send --reply-to <id> [--all] [--no-quote] [--to …] [--cc …] [-s …] [--file …]… [--html …] [--draft] [--dry-run] [text…]` | reply in the original's thread, quoting it (one scan) |
+| `gmail-send --reply-to <id> [--all] [--no-quote] [--to …] [--cc …] [-s …] [--file …]… [--html …] [--draft] [--dry-run] [text…]` | reply in the original's thread, quoting it (one scan; none for a draft with both optional sign-ins) |
 | `gmail-send --arm <to> [--cc …] -s <subject pattern> [--for 45m] [--times N] <text pattern>` | approve matching emails ahead, one scan, at most an hour |
 | `gmail-send --armed` / `--disarm [<id>]` | list armed patterns / drop one or all (no scan) |
 | `gmail-send setup <client_secret….json>` | store your Desktop-app client (rejects other client types) |
 | `gmail-send login` | Google sign-in in the browser (send, drafts; read an email only to reply to it); locks the sign-in to Touch ID |
 | `gmail-send login --read` | optional second sign-in that can only read, not locked to Touch ID: reading never asks |
-| `gmail-send status` | client, signed-in account, Touch ID helper, whether reading asks, send folders |
-| `gmail-send logout [--read]` | delete both sign-ins from this Mac, or with `--read` only the read one (no scan); remove the app's access at Google on [your account's connections page](https://myaccount.google.com/connections) |
+| `gmail-send login --drafts` | optional sign-in that can only create drafts, not locked to Touch ID: `--draft` never asks |
+| `gmail-send status` | client, signed-in account, Touch ID helper, whether drafts and reading ask, send folders |
+| `gmail-send logout [--read \| --drafts]` | delete every sign-in from this Mac, or only the read or drafts one (no scan); remove the app's access at Google on [your account's connections page](https://myaccount.google.com/connections) |
 | `gmail-send signature [--refresh]` | show the saved signature, or fetch Gmail's again (one scan, none with the read sign-in) |
 | `bin/install.sh [install\|status\|approve-test\|uninstall]` | build and link; show state; one test prompt; remove the app |
 
@@ -138,5 +150,6 @@ fingerprint (the lock is tied to the enrolled fingers).
 | [`tests/`](./tests/test_gmailsend.py) | send folders, message round trip, the lock (with a stand-in helper), sign-in through the real loopback server, the command |
 
 On this machine, not in the repo: `~/.gmail-send/client.json`, `config.json`, `signature.html`, `armed.json` (only
-while armed), `read.json` (only with `login --read`; reads without Touch ID), `token.sealed` and `key.se`
+while armed), `read.json` (only with `login --read`; reads without Touch ID), `drafts.json` (only with `login --drafts`; creates
+drafts without Touch ID), `token.sealed` and `key.se`
 (0600, folder 0700; the last two useless without your Touch ID on this Mac), and the built `~/.gmail-send/app/`.

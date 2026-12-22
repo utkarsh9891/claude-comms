@@ -3,6 +3,15 @@
 Notable changes per plugin version (`plugins/<plugin>/.claude-plugin/plugin.json`); unprefixed headings are the
 `whatsapp` plugin. Back to [AGENTS.md](./AGENTS.md).
 
+## gmail 0.5.0 — 2026-12-22
+
+- **Drafts without Touch ID, optionally:** `gmail-send login --drafts` adds a sign-in that can only create drafts
+  (Google's new `gmail.drafts.create`, which can't send), stored without Touch ID in `~/.gmail-send/drafts.json`. With
+  it, `--draft` asks nothing, attachments included; draft replies also need `login --read`. **Sends still need Touch
+  ID.** It is refused if Google grants more than creating drafts or it is for another account; `gmail-send logout
+  --drafts` removes it, and `status` says whether drafts ask
+  ([ADR 205601](./docs/architecture/decisions/2026-12-22-205601-gmail-create-only-drafts-sign-in-without-touch-id.md)).
+
 ## gmail 0.4.0 — 2026-12-03
 
 - **Reading without Touch ID, optionally:** `gmail-send login --read` adds a second sign-in that can only read Gmail,
