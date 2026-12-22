@@ -878,7 +878,7 @@ def test_read_login_stores_unsealed_without_a_scan(tmp_path, send_dir, home):
     browser, seen = browser_that_returns(lambda q: {"code": "c1", "state": q["state"]})
     post, _ = token_endpoint(scope=f"{g.READ_SCOPE} openid {USERINFO}", refresh="1//read")
     assert g.login_read(open_browser=browser, post=post, wait=20) == ME
-    assert seen["scope"] == " ".join(g.READER_SCOPES) and g.COMPOSE_SCOPE not in seen["scope"]
+    assert seen["scope"] == " ".join((g.READ_SCOPE, *g.IDENTITY_SCOPES)) and g.COMPOSE_SCOPE not in seen["scope"]
     assert json.loads(g.read_path().read_text()) == {"account": ME, "refresh_token": "1//read"}
     assert stat.S_IMODE(g.read_path().stat().st_mode) == 0o600
     assert not g.signed_in() and not log.exists()  # the Touch ID helper was never called
@@ -1019,9 +1019,153 @@ def test_logout_read_keeps_the_sealed_sign_in(tmp_path, send_dir, home):
 def test_cli_login_and_logout_take_only_read(tmp_path, send_dir, home):
     env = dict(os.environ, GMAIL_SEND_HOME=str(home))
     script = Path(g.__file__).with_name("gmail-send")
-    for args in (["login", "--readonly"], ["logout", "x"]):
+    for args in (["login", "--readonly"], ["logout", "x"], ["login", "--drafts", "--read"], ["logout", "--draft"]):
         r = subprocess.run([sys.executable, str(script), *args], env=env, capture_output=True, text=True)
         assert r.returncode == 1 and "usage" in r.stderr
     reader_file(home)
     r = subprocess.run([sys.executable, str(script), "logout", "--read"], env=env, capture_output=True, text=True)
     assert r.returncode == 0 and "Deleted the read-only sign-in" in r.stdout and not g.read_path().exists()
+
+
+# ---------- the optional drafts sign-in: creates drafts without a scan, can never send (ADR 2026-12-22-205601)
+
+GMAIL = "https://www.googleapis.com/auth/gmail."
+
+
+def drafts_file(home, account=ME):
+    g.write_private(g.drafts_path(), {"account": account, "refresh_token": "1//drafts"})
+
+
+def test_drafts_login_stores_unsealed_without_a_scan(tmp_path, send_dir, home):
+    log = fake_helper(tmp_path)
+    browser, seen = browser_that_returns(lambda q: {"code": "c1", "state": q["state"]})
+    post, _ = token_endpoint(scope=f"{g.DRAFTS_SCOPE} openid {USERINFO}", refresh="1//drafts")
+    assert g.login_drafts(open_browser=browser, post=post, wait=20) == ME
+    assert seen["scope"].split() == [GMAIL + "drafts.create", "openid", "email"]  # exactly this: it can't send
+    assert json.loads(g.drafts_path().read_text()) == {"account": ME, "refresh_token": "1//drafts"}
+    assert stat.S_IMODE(g.drafts_path().stat().st_mode) == 0o600
+    assert not g.signed_in() and not g.read_path().exists() and not log.exists()  # no helper call, nothing else stored
+    assert "drafts:    no prompt" in g.status() and "Touch ID on every send" in g.status()
+
+
+@pytest.mark.parametrize("scope,refresh,msg", [
+    (f"{g.DRAFTS_SCOPE} {g.COMPOSE_SCOPE} openid", "1//r", "more than creating drafts"),  # each of these can send
+    (f"{g.DRAFTS_SCOPE} {GMAIL}send", "1//r", "more than creating drafts"),
+    (f"{g.DRAFTS_SCOPE} {GMAIL}modify", "1//r", "more than creating drafts"),
+    (f"{g.DRAFTS_SCOPE} https://mail.google.com/", "1//r", "more than creating drafts"),
+    (f"{g.DRAFTS_SCOPE} {GMAIL}drafts", "1//r", "more than creating drafts"),  # can edit and delete drafts
+    (f"{g.DRAFTS_SCOPE} {g.READ_SCOPE}", "1//r", "more than creating drafts"),
+    (g.COMPOSE_SCOPE, "1//r", "create-drafts permission"),
+    ("openid email", "1//r", "create-drafts permission"),
+    (g.DRAFTS_SCOPE, None, "lasting"),
+])
+def test_drafts_login_refuses_anything_beyond_creating_drafts(tmp_path, send_dir, scope, refresh, msg):
+    browser, _ = browser_that_returns(lambda q: {"code": "c", "state": q["state"]})
+    post, _ = token_endpoint(scope=scope, refresh=refresh)
+    with pytest.raises(g.Refused, match=msg):
+        g.login_drafts(open_browser=browser, post=post, wait=20)
+    assert not g.drafts_path().exists()
+
+
+def test_drafts_login_refuses_another_account(tmp_path, send_dir, home):
+    browser, _ = browser_that_returns(lambda q: {"code": "c", "state": q["state"]})
+
+    def post(url, data, headers):
+        return {"access_token": "a", "scope": g.DRAFTS_SCOPE, "refresh_token": "1//r",
+                "id_token": id_token({"email": "other@example.com", "email_verified": True})}
+
+    with pytest.raises(g.Refused, match="not owner@example.com"):
+        g.login_drafts(open_browser=browser, post=post, wait=20)
+    assert not g.drafts_path().exists()
+
+
+@pytest.mark.parametrize("granted,ok", [
+    (g.DRAFTS_SCOPE, True),
+    (g.DRAFTS_SCOPE + " " + g.COMPOSE_SCOPE, False),
+    (g.COMPOSE_SCOPE, False),
+    ("", False),
+])
+def test_drafts_key_refuses_a_broader_key(send_dir, home, granted, ok):
+    drafts_file(home)
+    seen = []
+
+    def post(url, data, headers):
+        seen.append(dict(urllib.parse.parse_qsl(data.decode())))
+        return {"access_token": "dk", "scope": granted}
+
+    if ok:
+        assert g.drafts_key(post=post) == "dk"
+    else:
+        with pytest.raises(g.Refused, match="create-drafts-only key.*nothing was saved"):
+            g.drafts_key(post=post)
+    assert seen[0]["scope"] == g.DRAFTS_SCOPE and seen[0]["refresh_token"] == "1//drafts"
+
+
+def test_drafts_key_none_without_the_sign_in_stale_account_and_expiry(send_dir, home):
+    assert g.drafts_key(post=lambda *a: pytest.fail("posted")) is None
+    drafts_file(home, account="other@example.com")
+    with pytest.raises(g.Refused, match="logout --drafts"):
+        g.drafts_key(post=lambda *a: pytest.fail("posted"))
+    drafts_file(home)
+
+    def expired(*a):
+        raise g.Refused("Google said HTTP 400: invalid_grant")
+
+    with pytest.raises(g.Refused, match="login --drafts"):
+        g.drafts_key(post=expired)
+
+
+def test_draft_with_drafts_sign_in_asks_nothing(send_dir, home):
+    (send_dir / "r.pdf").write_bytes(b"%PDF")
+    c = Calls()
+    g.send(["x@y.com"], [], "s", "t", [send_dir / "r.pdf"], html_text="<p>t</p>", draft=True, post_raw=c.post,
+           token=c.token, out=lambda *_: None, drafter=lambda: "dk")
+    assert c.reasons == []
+    ((url, _, headers),) = c.posted
+    assert url == g.DRAFT_URL and headers["Authorization"] == "Bearer dk"
+
+
+def test_draft_reply_with_both_sign_ins_asks_nothing_and_threads(send_dir, home):
+    c = Calls()
+    g.send([], [], None, "t", [], reply_to=ORIG_ID, reply_all=True, draft=True, post_raw=c.post,
+           get=getter(original(), []), token=c.token, out=lambda *_: None, reader=lambda: "rk", drafter=lambda: "dk")
+    assert c.reasons == []
+    ((url, body, headers),) = c.posted
+    assert url.startswith(g.DRAFT_URL.split("?")[0]) and headers["Authorization"] == "Bearer dk"
+    assert b'{"message": {"threadId": "t123"}}' in body
+
+
+def test_draft_reply_without_the_read_sign_in_is_still_one_scan(send_dir, home):
+    reply_env(home)
+    c = Calls()
+    g.send([], [], None, "t", [], reply_to=ORIG_ID, draft=True, post_raw=c.post, get=getter(original(), []),
+           token=c.token, out=lambda *_: None, reader=lambda: None, drafter=lambda: "dk")
+    assert len(c.reasons) == 1 and c.reasons[0].startswith("save a draft reply")
+
+
+def test_send_never_uses_the_drafts_sign_in(send_dir, home):
+    never = lambda: pytest.fail("a send asked for the drafts sign-in")  # noqa: E731
+    c = Calls()
+    g.send(["x@y.com"], [], "s", "t", [], post_raw=c.post, token=c.token, out=lambda *_: None, drafter=never)
+    g.send([], [], None, "t", [], reply_to=ORIG_ID, post_raw=c.post, get=getter(original(), []), token=c.token,
+           out=lambda *_: None, reader=lambda: "rk", drafter=never)
+    assert len(c.reasons) == 2 and [h["Authorization"] for _, _, h in c.posted] == ["Bearer tok"] * 2
+    g.send(["x@y.com"], [], "s", "t", [], draft=True, dry_run=True, post_raw=c.post, token=c.token,
+           out=lambda *_: None, drafter=never)  # a dry run saves nothing, so it needs no key
+    assert len(c.posted) == 2
+
+
+def test_logout_drafts_keeps_the_other_sign_ins(tmp_path, send_dir, home):
+    log = fake_helper(tmp_path)
+    g.seal_token("1//r")
+    reader_file(home)
+    drafts_file(home)
+    env = dict(os.environ, GMAIL_SEND_HOME=str(home))
+    script = Path(g.__file__).with_name("gmail-send")
+    r = subprocess.run([sys.executable, str(script), "logout", "--drafts"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "Deleted the drafts sign-in" in r.stdout
+    assert not g.drafts_path().exists() and g.read_path().exists() and g.signed_in()
+    assert g.logout_drafts() is False and "drafts:    behind Touch ID" in g.status()
+    drafts_file(home)
+    assert g.logout() == ME and not g.drafts_path().exists() and not g.read_path().exists() and not g.signed_in()
+    assert "open|" not in log.read_text()
