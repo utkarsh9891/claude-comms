@@ -19,12 +19,16 @@ Set up gmail-send with the plugin's installer at `${CLAUDE_PLUGIN_ROOT}/bin/inst
    `${CLAUDE_PLUGIN_ROOT}/bin/install.sh approve-test`, and report the result.
 6. Run `install.sh status` again and report it, then the usage:
    `gmail-send <to> -s "<subject>" [--cc <addr>] [--html <file>] --file <path> [--draft] "<text>"`, and replies
-   `gmail-send --reply-to <message id> [--all] [--no-quote] [--draft] "<text>"` (one scan; quotes the original);
+   `gmail-send --reply-to <message id> [--all] [--no-quote] [--draft] "<text>"` (quotes the original);
    `me` is your
-   own address; every send and draft asks for Touch ID; attachments come only from ~/Downloads, ~/Desktop,
+   own address; every send asks for Touch ID, and so do drafts unless `status` says they don't; attachments come only from ~/Downloads, ~/Desktop,
    ~/Documents and ~/Pictures.
 7. If a hosted Gmail connector is connected, tell the user it can still send without Touch ID and offer to deny
    its send, reply, forward and draft tools in `~/.claude/settings.json`; change the settings only if they agree.
+8. If `status` says drafts or reading are behind Touch ID, offer the two optional sign-ins, one at a time, with their
+   trade-off: `gmail-send login --drafts` (drafts never ask; anything running as the user can then add drafts, but not
+   send) and `gmail-send login --read` (reading never asks; anything running as the user can then read their mail).
+   Run each only on a yes.
 
-Never print the client secret or the contents of `token.sealed` or `key.se`. After `setup` succeeds, tell the user
+Never print the client secret or the contents of `token.sealed`, `key.se`, `read.json` or `drafts.json`. After `setup` succeeds, tell the user
 the downloaded `client_secret_….json` can be deleted.

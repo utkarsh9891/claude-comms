@@ -2,7 +2,8 @@
 
 Back to [AGENTS.md](../../AGENTS.md). Plugin: [gmail README](../../plugins/gmail/README.md). Decisions:
 [ADR d38d84](../architecture/decisions/2026-11-05-d38d84-gmail-send-through-the-gmail-api.md),
-[ADR 847f76](../architecture/decisions/2026-11-05-847f76-gmail-replies-read-headers-behind-their-own-scan.md).
+[ADR 847f76](../architecture/decisions/2026-11-05-847f76-gmail-replies-read-headers-behind-their-own-scan.md),
+[ADR 205601](../architecture/decisions/2026-12-22-205601-gmail-create-only-drafts-sign-in-without-touch-id.md).
 Threats: [security model § Gmail](../architecture/security-model.md#gmail).
 
 Email from Claude Code uses two tools, each with one job and its own access control:
@@ -13,7 +14,7 @@ Email from Claude Code uses two tools, each with one job and its own access cont
 | Signs in as | your Google account, through claude.ai (`/mcp`) | your Google account, through **your own** OAuth client |
 | Can read mail | yes, all of it | only the one email being answered (to thread and quote it) |
 | Can send | technically yes; **blocked by deny rules** (below) | yes: the only way mail goes out |
-| Approval | none needed to read | **one Touch ID scan per send, draft or reply** (the sign-in is sealed to the Secure Enclave) |
+| Approval | none needed to read | **one Touch ID scan per send** (the sign-in is sealed to the Secure Enclave); none for a draft with the drafts sign-in |
 | Attachments | n/a (sending is blocked) | read straight from disk (Downloads, Desktop, Documents, Pictures), byte-for-byte |
 | Runs where | Anthropic's servers | this Mac only; nothing to the model but what you pass it |
 
@@ -26,6 +27,9 @@ Email from Claude Code uses two tools, each with one job and its own access cont
    read sign-in (`gmail-send login --read`) the read and `--dry-run` need no scan, and the one scan for the send
    names every recipient.
 3. **New email or draft:** `gmail-send <to> -s "<subject>" [--file …] [--html - | --html <file>] [--draft] "<text>"`.
+   **Prefer `--draft`** (it works with `--reply-to` too) and tell the user it is waiting in Gmail Drafts; send directly
+   only when the user asks for that. With the drafts sign-in (`gmail-send login --drafts`), plus the read one for
+   replies, drafting needs no scan. A corrected draft is a new one: say which old draft to discard.
 4. **Never** send, reply, forward or draft through the connector: those tools are denied (below), so an attempt
    fails at Claude Code before reaching Gmail.
 
@@ -58,9 +62,13 @@ your phone.
 
 **2. The Touch ID lock on `gmail-send`.** Its Google sign-in exists only encrypted to a Secure Enclave key that
 needs your fingerprint for every use; macOS enforces it, so no process can send as you through it without a scan.
-One scan per send, draft or reply; none for `setup`, `login`, `status`, `logout` or `--dry-run` of a new email.
+One scan per send; none for `setup`, `login`, `status`, `logout` or `--dry-run` of a new email.
 With the optional read sign-in, reading never asks: a reply's lookup, its `--dry-run` and `signature --refresh`
 ([ADR f7e496](../architecture/decisions/2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md)).
+With the optional drafts sign-in, `--draft` never asks either: Google lets that sign-in create drafts and nothing
+else, so the approval is the user pressing Send in Gmail
+([ADR 205601](../architecture/decisions/2026-12-22-205601-gmail-create-only-drafts-sign-in-without-touch-id.md)). Without it, a draft
+takes one scan.
 **Armed sends** are the one exception: one scan approves a pattern, and matching plain emails then go out without
 a scan for at most an hour, using a one-hour key stored for that window ([gmail README](../../plugins/gmail/README.md)).
 

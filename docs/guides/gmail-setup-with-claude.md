@@ -141,10 +141,22 @@ gmail-send login --read   # in the background; a second Google consent asking on
 ```
 
 It stores a second sign-in that can only read Gmail, without Touch ID, in `~/.gmail-send/read.json` (0600). Replies,
-`--dry-run` and `signature --refresh` then read without a prompt; sends and drafts still ask. Tell the user the
+`--dry-run` and `signature --refresh` then read without a prompt; sends still ask. Tell the user the
 trade-off first: anything running as them on this Mac can then read their mail (not send, draft or delete it).
 `gmail-send logout --read` removes it
 ([ADR f7e496](../architecture/decisions/2026-12-03-f7e496-gmail-read-only-sign-in-without-touch-id.md)).
+
+**Optional: drafts without Touch ID.** Ask the same way. Only on a yes:
+
+```bash
+gmail-send login --drafts   # in the background; a Google consent asking only to compose new drafts
+```
+
+It stores a sign-in that can only create drafts in `~/.gmail-send/drafts.json` (0600), so `--draft` never asks (draft
+replies need the read sign-in too). Tell the user the trade-off first: anything running as them on this Mac can then
+add drafts to their mailbox (not send, read, change or delete them), so they must check each draft before sending it.
+`gmail-send logout --drafts` removes it
+([ADR 205601](../architecture/decisions/2026-12-22-205601-gmail-create-only-drafts-sign-in-without-touch-id.md)).
 
 ## 7. Signature
 
@@ -157,13 +169,14 @@ fetches Gmail's settings signature instead (one Touch ID scan, none with the rea
 
 ## 8. Test
 
-Tell the user a Touch ID prompt is coming for each send:
+Tell the user a Touch ID prompt is coming for the send (and for the draft and the reply preview, without the
+optional sign-ins):
 
 ```bash
 gmail-send status
 gmail-send me -s "gmail-send test" --file ~/Downloads/<any small file> "Hello from gmail-send"
 gmail-send me -s "gmail-send draft test" --draft "Should sit in Drafts"
-gmail-send --reply-to <id of the test email> --dry-run "Reply preview"   # one scan; lists the recipients
+gmail-send --reply-to <id of the test email> --dry-run "Reply preview"   # lists the recipients
 ```
 
 Check in Gmail: the email arrived with the file and the signature; the draft is in Drafts. Then the user can delete
@@ -182,6 +195,7 @@ the test mail.
 | `the email permission wasn't granted` | A permission was unticked on the consent page; sign in again and allow both. |
 | `not approved (declined, timed out, or fingerprints changed …)` | Touch ID was declined or timed out (nothing sent). After adding or removing a fingerprint, run `gmail-send login` again. |
 | `Touch ID isn't available` | No enrolled finger, lid closed without a Touch ID keyboard, or remote session. |
+| `the drafts sign-in expired or was revoked` (or `the read sign-in …`) | As for the main sign-in (below): run `gmail-send login --drafts` (or `--read`) again, or `gmail-send logout --drafts` to go back to Touch ID. |
 | `attachments come only from …` | Copy the file into Downloads, Desktop, Documents or Pictures (no hidden folders). |
 | `your Google sign-in expired or was revoked` | Password change, admin action, or 7-day expiry of an External app still in Testing: `gmail-send login`. |
 | `couldn't build the Touch ID helper with any installed SDK` | Update the Command Line Tools (`softwareupdate --list`, or reinstall with `xcode-select --install`). |

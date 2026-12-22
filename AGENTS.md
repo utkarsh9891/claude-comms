@@ -9,7 +9,7 @@ and every other agent or IDE entry point point here. Reachability is enforced in
 ([ADR 2d0dd3](./docs/architecture/decisions/2026-11-05-2d0dd3-rename-repo-to-claude-comms.md)). Two today:
 
 - the **gmail** plugin installs `gmail-send`, which sends mail (or saves a draft) with local attachments through
-  the Gmail API, every send behind the owner's Touch ID ([plugin README](./plugins/gmail/README.md));
+  the Gmail API, every send behind the owner's Touch ID, drafts optionally without it ([plugin README](./plugins/gmail/README.md));
 - the **whatsapp** plugin lets you read, triage and reply to WhatsApp from Claude Code. A local **bridge**
 links your WhatsApp account as a linked device and stores the chats you allowlist; an **MCP server** exposes them
 as tools; a **Claude Code plugin** packages both behind a dedicated session and a guard that keeps the tools out
